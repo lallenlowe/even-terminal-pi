@@ -4,6 +4,26 @@
   "type": "module",
   "description": "A pi (@earendil-works/pi-coding-agent) provider for @evenrealities/even-terminal — drive pi on Even Realities G2 glasses.",
   "license": "MIT",
+  "keywords": [
+    "pi",
+    "coding-agent",
+    "even-realities",
+    "even-terminal",
+    "g2",
+    "smart-glasses",
+    "wearables",
+    "ai",
+    "ai-agent",
+    "llm"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lallenlowe/even-terminal-pi.git"
+  },
+  "homepage": "https://github.com/lallenlowe/even-terminal-pi#readme",
+  "bugs": {
+    "url": "https://github.com/lallenlowe/even-terminal-pi/issues"
+  },
   "exports": {
     ".": "./dist/index.js"
   },
@@ -15,6 +35,8 @@
   ],
   "scripts": {
     "build": "rm -rf dist && tsc",
+    "build:publish": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build:publish",
     "dev": "tsc --watch",
     "typecheck": "tsc --noEmit",
     "test": "node --test dist/**/*.test.js",
