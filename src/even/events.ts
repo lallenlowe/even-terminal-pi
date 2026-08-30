@@ -109,6 +109,7 @@ export interface EvenProvider {
   respondQuestion(sessionId: string, answer: string): void;
   interrupt(sessionId: string): void;
   getStatus(sessionId: string): StatusResult | null;
+  close?(): void | Promise<void>;
 }
 
 /**

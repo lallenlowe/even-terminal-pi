@@ -13,6 +13,8 @@ interface Args {
   bin?: string;
   allCwds?: boolean;
   tailscale?: boolean;
+  remoteUrl?: string;
+  remoteDeviceId?: string;
   help?: boolean;
 }
 
@@ -50,6 +52,12 @@ function parseArgs(argv: string[]): Args {
       case "--ts":
         a.tailscale = true;
         break;
+      case "--remote-url":
+        a.remoteUrl = next();
+        break;
+      case "--remote-device-id":
+        a.remoteDeviceId = next();
+        break;
       case "-h":
       case "--help":
         a.help = true;
@@ -83,7 +91,13 @@ Options:
                        public exposure). Requires Tailscale running on both.
       --model <id>     pi model pattern (e.g. anthropic/claude-...)
       --pi-bin <path>  Path to the pi binary (default: "pi")
+      --remote-url <u> Use remote-pi v1 instead of a local pi process
+      --remote-device-id <id>
+                       Stable relay device id (default: random per process)
   -h, --help           Show this help
+
+Remote mode also reads REMOTE_PI_URL, REMOTE_PI_TOKEN, and
+REMOTE_PI_DEVICE_ID. The remote token is never sent to the Even app.
 
 Open the Even app and scan the QR, or paste the URL + token.
 `;
@@ -98,6 +112,9 @@ async function main(): Promise<void> {
   const port = args.port ?? Number(process.env.PORT ?? 3456);
   const token = args.token ?? process.env.BRIDGE_TOKEN ?? randomBytes(16).toString("hex");
   const cwd = args.cwd ?? process.cwd();
+  const remoteUrl = args.remoteUrl ?? process.env.REMOTE_PI_URL;
+  const remoteToken = process.env.REMOTE_PI_TOKEN;
+  const remoteDeviceId = args.remoteDeviceId ?? process.env.REMOTE_PI_DEVICE_ID;
 
   const { close } = await startServer({
     port,
@@ -106,6 +123,9 @@ async function main(): Promise<void> {
     model: args.model,
     bin: args.bin,
     allCwds: args.allCwds,
+    remoteUrl,
+    remoteToken,
+    remoteDeviceId,
   });
 
   const ip = lanAddress() ?? "localhost";
@@ -139,9 +159,15 @@ async function main(): Promise<void> {
   console.log(`  LAN   :  http://${ip}:${port}`);
   if (tsHost) console.log(`  Tailnet: http://${tsHost}:${port}  (reachable over cellular)`);
   else if (args.tailscale) console.log(`  Tailnet: unavailable — ${tsWarning} (falling back to LAN)`);
-  console.log(`  Token :  ${token}`);
-  console.log(`  CWD   :  ${cwd}${args.allCwds ? "  (+ all dirs for resume)" : ""}`);
-  console.log(`  Model :  ${args.model ?? "(pi default)"}`);
+  console.log(`  App token: ${token}`);
+  if (remoteUrl) {
+    const url = new URL(remoteUrl);
+    console.log(`  Remote: ${url.origin}${url.pathname.replace(/\/$/, "")} (remote token kept server-side)`);
+  }
+  else {
+    console.log(`  CWD   :  ${cwd}${args.allCwds ? "  (+ all dirs for resume)" : ""}`);
+    console.log(`  Model :  ${args.model ?? "(pi default)"}`);
+  }
   console.log(`  ${line}\n`);
   console.log(`  Scan in the Even app${tsUrl ? " (tailnet — works remotely)" : ""}:\n`);
   qrcode.generate(qrUrl, { small: true }, (code) => {

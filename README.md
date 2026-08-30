@@ -78,6 +78,28 @@ even-terminal-pi [options]
       --pi-bin <path>  Path to pi binary (default "pi")
 ```
 
+### Use canonical remote-pi sessions
+
+Remote mode keeps the existing Even app SSE/REST UI but replaces the local
+`pi --mode rpc` subprocess with remote-pi's v1 semantic WebSocket channel:
+
+```bash
+REMOTE_PI_URL=https://remote-pi.example \
+REMOTE_PI_TOKEN=server-side-bearer \
+node dist/cli.js --tailscale
+```
+
+The relay lists canonical remote sessions, attaches with a short-lived ticket,
+resumes sequenced events after reconnect, and maps prompts, follow-ups,
+`/steer TEXT`, `/abort`, approvals, tools, and streaming text into Even's
+existing message vocabulary. `--remote-url` and `--remote-device-id` provide
+non-secret CLI configuration; the bearer token is accepted only through
+`REMOTE_PI_TOKEN`.
+
+`REMOTE_PI_TOKEN` is used only by this Node relay. It is never returned to or
+bundled in the Even app. Production browser/device bootstrap remains dependent
+on remote-pi #16's per-user identity and attach-ticket work.
+
 ### Remote access over Tailscale
 
 LAN-only by default. To steer pi from anywhere (over cellular), put this Mac and

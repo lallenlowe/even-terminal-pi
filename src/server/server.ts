@@ -1,12 +1,19 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { createPiProvider, type PiProviderConfig } from "../even/provider.js";
+import { createRemotePiProvider } from "../even/remote-provider.js";
 import type { EvenProvider, ProviderDecision } from "../even/events.js";
 import { addClient, emit, getMessages } from "./bus.js";
 
 export interface ServerOptions extends PiProviderConfig {
   port?: number;
   token?: string;
+  /** Use remote-pi instead of spawning a local pi process. */
+  remoteUrl?: string;
+  /** Server-side remote-pi bearer token; never returned to the Even app. */
+  remoteToken?: string;
+  remoteDeviceId?: string;
+  remoteReconnectDelayMs?: number;
   /** Bind host. Default 0.0.0.0 (LAN reachable). */
   host?: string;
   /** Log every request (method, path, status, ms). Default true. */
@@ -27,9 +34,20 @@ export async function startServer(opts: ServerOptions = {}): Promise<Started> {
   const port = opts.port ?? Number(process.env.PORT ?? 3456);
   const host = opts.host ?? "0.0.0.0";
   const token = opts.token ?? process.env.BRIDGE_TOKEN ?? randomBytes(16).toString("hex");
-  const provider = createPiProvider(emit, opts);
+  if (Boolean(opts.remoteUrl) !== Boolean(opts.remoteToken)) {
+    throw new Error("remoteUrl and remoteToken must be configured together");
+  }
+  const provider = opts.remoteUrl && opts.remoteToken
+    ? createRemotePiProvider(emit, {
+        remoteUrl: opts.remoteUrl,
+        remoteToken: opts.remoteToken,
+        deviceId: opts.remoteDeviceId,
+        reconnectDelayMs: opts.remoteReconnectDelayMs,
+      })
+    : createPiProvider(emit, opts);
 
   const logRequests = opts.logRequests ?? true;
+  const sseClients = new Set<ServerResponse>();
   const server = createServer((req, res) => {
     const startedAt = Date.now();
     if (logRequests) {
@@ -41,7 +59,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<Started> {
         console.log(`[${ip}] ${res.statusCode} ${req.method} ${url} ${ms}ms`);
       });
     }
-    handle(req, res, provider, token).catch((err) => {
+    handle(req, res, provider, token, sseClients).catch((err) => {
       sendJson(res, 500, { error: err?.message ?? String(err) });
     });
   });
@@ -55,10 +73,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<Started> {
     port: actualPort,
     token,
     provider,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      await provider.close?.();
+      for (const response of sseClients) response.destroy();
+      sseClients.clear();
+      await new Promise<void>((resolve) => {
         server.close(() => resolve());
-      }),
+      });
+    },
   };
 }
 
@@ -90,7 +112,13 @@ function checkAuth(url: URL, req: IncomingMessage, token: string): boolean {
   return provided === token;
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse, provider: EvenProvider, token: string): Promise<void> {
+async function handle(
+  req: IncomingMessage,
+  res: ServerResponse,
+  provider: EvenProvider,
+  token: string,
+  sseClients: Set<ServerResponse>,
+): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const { pathname } = url;
 
@@ -136,6 +164,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, provider: EvenP
     });
     res.write(":ok\n\n");
     const remove = addClient(sessionId, res, url.searchParams.get("needReplay") === "true");
+    sseClients.add(res);
     const heartbeat = setInterval(() => {
       try {
         res.write(":heartbeat\n\n");
@@ -146,6 +175,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, provider: EvenP
     }, 15000);
     req.on("close", () => {
       clearInterval(heartbeat);
+      sseClients.delete(res);
       remove();
     });
     return;
