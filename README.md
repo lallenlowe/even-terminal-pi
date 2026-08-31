@@ -78,6 +78,42 @@ even-terminal-pi [options]
       --pi-bin <path>  Path to pi binary (default "pi")
 ```
 
+### Use canonical remote-pi sessions
+
+Remote mode keeps the existing Even app SSE/REST UI but replaces the local
+`pi --mode rpc` subprocess with remote-pi's v1 semantic WebSocket channel:
+
+```bash
+REMOTE_PI_URL=https://remote-pi.example \
+REMOTE_PI_TOKEN=server-side-bearer \
+node dist/cli.js --tailscale
+```
+
+The relay lists canonical remote sessions, attaches with a short-lived ticket,
+resumes sequenced events after reconnect, and maps prompts, follow-ups,
+`/steer TEXT`, `/abort`, approvals, tools, and streaming text into Even's
+existing message vocabulary. `--remote-url` and `--remote-device-id` provide
+non-secret CLI configuration; the bearer token is accepted only through
+`REMOTE_PI_TOKEN`.
+
+The CLI persists a stable device identity, replay cursor, bounded transcript
+projection, and unacknowledged command IDs in
+`~/.even-terminal-pi/remote-state.json` (override with `--remote-state` or
+`REMOTE_PI_STATE`). Writes are atomic and mode `0600`; the bearer token is never
+stored. The file is process-locked; stale main locks are recovered on restart.
+A crash inside the brief lock-acquisition gate fails closed and may require
+removing the reported `.lock.acquire` file manually. State renames are
+process-crash atomic, but are not `fsync`-hardened against power loss.
+
+The Even REST API has no client request ID. After a crash, the relay therefore
+uses a one-shot action/message match to deliver a stored orphan command outcome.
+The first identical input is intentionally treated as that retry; once consumed,
+subsequent identical input is sent as a new command.
+
+`REMOTE_PI_TOKEN` is used only by this Node relay. It is never returned to or
+bundled in the Even app. Production browser/device bootstrap remains dependent
+on remote-pi #16's per-user identity and attach-ticket work.
+
 ### Remote access over Tailscale
 
 LAN-only by default. To steer pi from anywhere (over cellular), put this Mac and

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { networkInterfaces } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import qrcode from "qrcode-terminal";
 import { startServer } from "./server/server.js";
@@ -13,6 +14,9 @@ interface Args {
   bin?: string;
   allCwds?: boolean;
   tailscale?: boolean;
+  remoteUrl?: string;
+  remoteDeviceId?: string;
+  remoteState?: string;
   help?: boolean;
 }
 
@@ -50,6 +54,15 @@ function parseArgs(argv: string[]): Args {
       case "--ts":
         a.tailscale = true;
         break;
+      case "--remote-url":
+        a.remoteUrl = next();
+        break;
+      case "--remote-device-id":
+        a.remoteDeviceId = next();
+        break;
+      case "--remote-state":
+        a.remoteState = next();
+        break;
       case "-h":
       case "--help":
         a.help = true;
@@ -83,7 +96,16 @@ Options:
                        public exposure). Requires Tailscale running on both.
       --model <id>     pi model pattern (e.g. anthropic/claude-...)
       --pi-bin <path>  Path to the pi binary (default: "pi")
+      --remote-url <u> Use remote-pi v1 instead of a local pi process
+      --remote-device-id <id>
+                       Override the persisted relay device id
+      --remote-state <path>
+                       Durable relay state (default: ~/.even-terminal-pi/remote-state.json)
   -h, --help           Show this help
+
+Remote mode also reads REMOTE_PI_URL, REMOTE_PI_TOKEN,
+REMOTE_PI_DEVICE_ID, and REMOTE_PI_STATE. The remote token is never sent to
+or stored by the relay state file.
 
 Open the Even app and scan the QR, or paste the URL + token.
 `;
@@ -98,6 +120,11 @@ async function main(): Promise<void> {
   const port = args.port ?? Number(process.env.PORT ?? 3456);
   const token = args.token ?? process.env.BRIDGE_TOKEN ?? randomBytes(16).toString("hex");
   const cwd = args.cwd ?? process.cwd();
+  const remoteUrl = args.remoteUrl ?? process.env.REMOTE_PI_URL;
+  const remoteToken = process.env.REMOTE_PI_TOKEN;
+  const remoteDeviceId = args.remoteDeviceId ?? process.env.REMOTE_PI_DEVICE_ID;
+  const remoteStatePath = args.remoteState ?? process.env.REMOTE_PI_STATE ??
+    (remoteUrl ? join(homedir(), ".even-terminal-pi", "remote-state.json") : undefined);
 
   const { close } = await startServer({
     port,
@@ -106,6 +133,10 @@ async function main(): Promise<void> {
     model: args.model,
     bin: args.bin,
     allCwds: args.allCwds,
+    remoteUrl,
+    remoteToken,
+    remoteDeviceId,
+    remoteStatePath,
   });
 
   const ip = lanAddress() ?? "localhost";
@@ -139,9 +170,15 @@ async function main(): Promise<void> {
   console.log(`  LAN   :  http://${ip}:${port}`);
   if (tsHost) console.log(`  Tailnet: http://${tsHost}:${port}  (reachable over cellular)`);
   else if (args.tailscale) console.log(`  Tailnet: unavailable — ${tsWarning} (falling back to LAN)`);
-  console.log(`  Token :  ${token}`);
-  console.log(`  CWD   :  ${cwd}${args.allCwds ? "  (+ all dirs for resume)" : ""}`);
-  console.log(`  Model :  ${args.model ?? "(pi default)"}`);
+  console.log(`  App token: ${token}`);
+  if (remoteUrl) {
+    const url = new URL(remoteUrl);
+    console.log(`  Remote: ${url.origin}${url.pathname.replace(/\/$/, "")} (remote token kept server-side)`);
+  }
+  else {
+    console.log(`  CWD   :  ${cwd}${args.allCwds ? "  (+ all dirs for resume)" : ""}`);
+    console.log(`  Model :  ${args.model ?? "(pi default)"}`);
+  }
   console.log(`  ${line}\n`);
   console.log(`  Scan in the Even app${tsUrl ? " (tailnet — works remotely)" : ""}:\n`);
   qrcode.generate(qrUrl, { small: true }, (code) => {

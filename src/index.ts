@@ -11,6 +11,8 @@
 // Everything pi-specific lives here so the fork stays minimal.
 
 export { createPiProvider, type PiProviderConfig } from "./even/provider.js";
+export { createRemotePiProvider, type RemotePiProviderConfig } from "./even/remote-provider.js";
+export { RemotePiChannel, type RemotePiChannelOptions } from "./remote/channel.js";
 export {
   PROVIDER_NAME,
   type Emit,

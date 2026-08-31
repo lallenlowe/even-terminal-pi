@@ -71,6 +71,16 @@ test("messages returns buffered events for a session", async () => {
   assert.equal(body2.messages.length, 1);
 });
 
+test("server shutdown closes active SSE clients", async () => {
+  const isolated = await startServer({ port: 0, token: TOKEN, cwd: "/tmp", logRequests: false });
+  const response = await fetch(`http://127.0.0.1:${isolated.port}/api/events?token=${TOKEN}&sessionId=shutdown`);
+  assert.equal(response.status, 200);
+  await Promise.race([
+    isolated.close(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("server close timed out with active SSE")), 1_000)),
+  ]);
+});
+
 test("SSE streams emit()'d events (with replay)", async () => {
   emit("sess-sse", { type: "text_delta", text: "buffered" });
   const ctrl = new AbortController();
