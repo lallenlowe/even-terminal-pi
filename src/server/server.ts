@@ -13,6 +13,7 @@ export interface ServerOptions extends PiProviderConfig {
   /** Server-side remote-pi bearer token; never returned to the Even app. */
   remoteToken?: string;
   remoteDeviceId?: string;
+  remoteStatePath?: string;
   remoteReconnectDelayMs?: number;
   /** Bind host. Default 0.0.0.0 (LAN reachable). */
   host?: string;
@@ -42,6 +43,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<Started> {
         remoteUrl: opts.remoteUrl,
         remoteToken: opts.remoteToken,
         deviceId: opts.remoteDeviceId,
+        statePath: opts.remoteStatePath,
         reconnectDelayMs: opts.remoteReconnectDelayMs,
       })
     : createPiProvider(emit, opts);

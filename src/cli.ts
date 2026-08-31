@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { networkInterfaces } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import qrcode from "qrcode-terminal";
 import { startServer } from "./server/server.js";
@@ -15,6 +16,7 @@ interface Args {
   tailscale?: boolean;
   remoteUrl?: string;
   remoteDeviceId?: string;
+  remoteState?: string;
   help?: boolean;
 }
 
@@ -58,6 +60,9 @@ function parseArgs(argv: string[]): Args {
       case "--remote-device-id":
         a.remoteDeviceId = next();
         break;
+      case "--remote-state":
+        a.remoteState = next();
+        break;
       case "-h":
       case "--help":
         a.help = true;
@@ -93,11 +98,14 @@ Options:
       --pi-bin <path>  Path to the pi binary (default: "pi")
       --remote-url <u> Use remote-pi v1 instead of a local pi process
       --remote-device-id <id>
-                       Stable relay device id (default: random per process)
+                       Override the persisted relay device id
+      --remote-state <path>
+                       Durable relay state (default: ~/.even-terminal-pi/remote-state.json)
   -h, --help           Show this help
 
-Remote mode also reads REMOTE_PI_URL, REMOTE_PI_TOKEN, and
-REMOTE_PI_DEVICE_ID. The remote token is never sent to the Even app.
+Remote mode also reads REMOTE_PI_URL, REMOTE_PI_TOKEN,
+REMOTE_PI_DEVICE_ID, and REMOTE_PI_STATE. The remote token is never sent to
+or stored by the relay state file.
 
 Open the Even app and scan the QR, or paste the URL + token.
 `;
@@ -115,6 +123,8 @@ async function main(): Promise<void> {
   const remoteUrl = args.remoteUrl ?? process.env.REMOTE_PI_URL;
   const remoteToken = process.env.REMOTE_PI_TOKEN;
   const remoteDeviceId = args.remoteDeviceId ?? process.env.REMOTE_PI_DEVICE_ID;
+  const remoteStatePath = args.remoteState ?? process.env.REMOTE_PI_STATE ??
+    (remoteUrl ? join(homedir(), ".even-terminal-pi", "remote-state.json") : undefined);
 
   const { close } = await startServer({
     port,
@@ -126,6 +136,7 @@ async function main(): Promise<void> {
     remoteUrl,
     remoteToken,
     remoteDeviceId,
+    remoteStatePath,
   });
 
   const ip = lanAddress() ?? "localhost";

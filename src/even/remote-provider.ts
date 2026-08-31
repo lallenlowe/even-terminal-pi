@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { RemotePiChannel, safeRemoteBaseUrl, type AttachmentMode, type RemoteEnvelope } from "../remote/channel.js";
+import { RemoteStateStore } from "../remote/state.js";
 import { summarizePiToolCall } from "./summarize.js";
 import {
   CANCEL_OPTION_LABEL,
@@ -29,8 +29,10 @@ const IDLE_DISCONNECT_MS = 30_000;
 export interface RemotePiProviderConfig {
   remoteUrl: string;
   remoteToken: string;
-  /** Stable for this relay process; callers may persist and inject one. */
+  /** Overrides the durable installation identity when provided. */
   deviceId?: string;
+  /** Optional durable relay state. CLI remote mode configures a secure default. */
+  statePath?: string;
   reconnectDelayMs?: number;
 }
 
@@ -67,9 +69,21 @@ class RemotePiSession {
     private readonly emit: Emit,
     config: RemotePiProviderConfig,
     deviceId: string,
+    private readonly store: RemoteStateStore,
     private readonly onIdleClose: () => void,
   ) {
+    const restored = store.session(sessionId);
+    if (restored) {
+      this.state = isSessionState(restored.status) ? restored.status : "idle";
+      this.mode = restored.mode;
+      this.history = (restored.history ?? []).slice(-MAX_HISTORY);
+      this.activeText = restored.activeText ?? "";
+      this.activeHistoryIndex = this.activeText && this.history.at(-1)?.role === "assistant" ? this.history.length - 1 : -1;
+      this.approvals = (restored.approvals ?? []).map(normalizeApproval).filter((item): item is ApprovalRequest => Boolean(item));
+    }
     this.channel = new RemotePiChannel({
+      initialState: restored,
+      onStateChange: (state) => store.updateChannel(sessionId, state),
       baseUrl: config.remoteUrl,
       token: config.remoteToken,
       sessionId,
@@ -77,7 +91,10 @@ class RemotePiSession {
       reconnectDelayMs: config.reconnectDelayMs,
       onSnapshot: (snapshot) => this.onSnapshot(snapshot),
       onEvent: (event) => this.onEvent(event),
-      onMode: (mode) => (this.mode = mode),
+      onMode: (mode) => {
+        this.mode = mode;
+        this.persistProjection();
+      },
       onError: (error) => this.send({ type: "error", message: error.message }),
     });
   }
@@ -110,6 +127,8 @@ class RemotePiSession {
     const previousState = this.state;
     if (action === "prompt") {
       this.state = "busy";
+      // The channel flushes this projection atomically with the pending command.
+      this.persistProjection();
       this.send({ type: "status", state: "busy", sessionId: this.sessionId });
     }
     try {
@@ -117,6 +136,7 @@ class RemotePiSession {
     } catch (error) {
       if (action === "prompt") {
         this.state = previousState;
+        this.persistProjection(true);
         this.send({ type: "status", state: previousState, sessionId: this.sessionId });
       }
       if (this.state === "idle") this.scheduleIdleClose();
@@ -125,7 +145,7 @@ class RemotePiSession {
   }
 
   interrupt(): void {
-    void this.command("abort").catch((error) => this.report(error));
+    void this.userCommand("abort").catch((error) => this.report(error));
   }
 
   respondPermission(decision: ProviderDecision): void {
@@ -223,6 +243,7 @@ class RemotePiSession {
       const request = normalizeApproval(approval);
       if (request) this.onApproval(request);
     }
+    this.persistProjection();
   }
 
   private onEvent(event: Record<string, unknown>): void {
@@ -285,6 +306,7 @@ class RemotePiSession {
         this.send({ type: "error", message: String(event.error ?? event.message ?? "Remote agent error") });
         break;
     }
+    this.persistProjection();
   }
 
   private onMessageUpdate(event: Record<string, unknown>): void {
@@ -400,6 +422,7 @@ class RemotePiSession {
       inputTokens: 0,
       outputTokens: 0,
     });
+    this.persistProjection();
     this.send({ type: "status", state: "idle", sessionId: this.sessionId });
     this.scheduleIdleClose();
   }
@@ -439,6 +462,16 @@ class RemotePiSession {
     this.answeringApprovals.delete(id);
     this.approvals = this.approvals.filter((approval) => approval.id !== id);
     if (this.approvals.length === 0 && this.state === "awaiting") this.state = "busy";
+    this.persistProjection(true);
+  }
+
+  private persistProjection(flush = false): void {
+    this.store.updateProjection(this.sessionId, {
+      status: this.state,
+      history: this.history,
+      activeText: this.activeText,
+      approvals: this.approvals,
+    }, flush);
   }
 
   private send(message: Parameters<Emit>[1]): void {
@@ -452,9 +485,10 @@ class RemotePiSession {
 
 export function createRemotePiProvider(emit: Emit, config: RemotePiProviderConfig): EvenProvider {
   const baseUrl = safeRemoteBaseUrl(config.remoteUrl);
-  const deviceId = config.deviceId ?? randomUUID();
+  const store = new RemoteStateStore(config.statePath, config.deviceId, baseUrl);
+  const deviceId = store.deviceId;
   const sessions = new Map<string, RemotePiSession>();
-  const knownSessions = new Set<string>();
+  const knownSessions = new Set<string>(store.sessionIds());
 
   async function request(path: string, init: RequestInit = {}): Promise<unknown> {
     const response = await fetch(`${baseUrl}${path}`, {
@@ -468,7 +502,7 @@ export function createRemotePiProvider(emit: Emit, config: RemotePiProviderConfi
   async function ensureSession(sessionId: string): Promise<RemotePiSession> {
     let session = sessions.get(sessionId);
     if (!session) {
-      const created = new RemotePiSession(sessionId, emit, config, deviceId, () => {
+      const created = new RemotePiSession(sessionId, emit, config, deviceId, store, () => {
         if (sessions.get(sessionId) === created) sessions.delete(sessionId);
       });
       session = created;
@@ -541,10 +575,18 @@ export function createRemotePiProvider(emit: Emit, config: RemotePiProviderConfi
       return knownSessions.has(sessionId) ? { state: "idle", provider: PROVIDER_NAME } : null;
     },
     close() {
-      for (const session of sessions.values()) session.close();
+      try {
+        for (const session of sessions.values()) session.close();
+      } finally {
+        store.close();
+      }
     },
   };
   return provider;
+}
+
+function isSessionState(value: unknown): value is SessionState {
+  return typeof value === "string" && ["busy", "idle", "awaiting", "think_start", "think_end", "text_start", "text_end"].includes(value);
 }
 
 function normalizeApproval(value: unknown): ApprovalRequest | undefined {
