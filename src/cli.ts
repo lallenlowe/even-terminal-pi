@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import qrcode from "qrcode-terminal";
 import { startServer } from "./server/server.js";
 import { tailscaleInfo, tailscaleHost } from "./net/tailscale.js";
+import { resolveBind } from "./net/bind.js";
 
 interface Args {
   port?: number;
@@ -13,6 +14,7 @@ interface Args {
   bin?: string;
   allCwds?: boolean;
   tailscale?: boolean;
+  bind?: string;
   help?: boolean;
 }
 
@@ -50,6 +52,10 @@ function parseArgs(argv: string[]): Args {
       case "--ts":
         a.tailscale = true;
         break;
+      case "-B":
+      case "--bind":
+        a.bind = next();
+        break;
       case "-h":
       case "--help":
         a.help = true;
@@ -81,6 +87,9 @@ Options:
   -T, --tailscale      Advertise this server's Tailscale address so the glasses
                        can reach it over cellular (same private tailnet, no
                        public exposure). Requires Tailscale running on both.
+  -B, --bind <addr>    Listen only on this address (default 0.0.0.0, every
+                       interface). "tailscale" = this node's tailnet IPv4;
+                       exits if it is unavailable rather than widening.
       --model <id>     pi model pattern (e.g. anthropic/claude-...)
       --pi-bin <path>  Path to the pi binary (default: "pi")
   -h, --help           Show this help
@@ -99,7 +108,9 @@ async function main(): Promise<void> {
   const token = args.token ?? process.env.BRIDGE_TOKEN ?? randomBytes(16).toString("hex");
   const cwd = args.cwd ?? process.cwd();
 
+  const host = resolveBind(args.bind, args.bind === "tailscale" ? tailscaleInfo() : { running: false });
   const { close } = await startServer({
+    host,
     port,
     token,
     cwd,

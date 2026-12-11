@@ -74,6 +74,8 @@ even-terminal-pi [options]
   -d, --cwd <path>     Working dir for pi (default: cwd)
   -a, --all-cwds       List/resume sessions from ALL project dirs
   -T, --tailscale      Advertise the Tailscale address (cellular-reachable)
+  -B, --bind <addr>    Listen only on this address (default 0.0.0.0 = every
+                       interface); "tailscale" = this node's tailnet IPv4
       --model <id>     pi model pattern
       --pi-bin <path>  Path to pi binary (default "pi")
 ```
@@ -91,6 +93,11 @@ node dist/cli.js --cwd /path/to/project --all-cwds --tailscale
 The QR then points at the node's tailnet address (`http://<magicdns>:3456?...`),
 which the glasses reach over WireGuard — no public exposure, the auth token is
 still required. If Tailscale isn't running it warns and falls back to LAN.
+
+`--tailscale` only changes which address is *advertised*; the server still
+listens on every interface. To refuse LAN connections too, add
+`--bind tailscale`: it listens on the tailnet IPv4 only, and exits (rather than
+widening to `0.0.0.0`) if Tailscale has no address, so a supervisor can retry.
 
 **Setup once (no-sudo, userspace daemon):** the GUI app needs sudo to install, so
 this repo runs the CLI daemon in userspace mode instead:
