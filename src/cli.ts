@@ -13,6 +13,7 @@ interface Args {
   bin?: string;
   allCwds?: boolean;
   tailscale?: boolean;
+  queueAffordance?: "question" | "notification";
   help?: boolean;
 }
 
@@ -50,6 +51,12 @@ function parseArgs(argv: string[]): Args {
       case "--ts":
         a.tailscale = true;
         break;
+      case "--queue-affordance": {
+        const v = next();
+        if (v === "question" || v === "notification") a.queueAffordance = v;
+        else console.error(`--queue-affordance: expected question|notification, got "${v}" (using question)`);
+        break;
+      }
       case "-h":
       case "--help":
         a.help = true;
@@ -83,6 +90,10 @@ Options:
                        public exposure). Requires Tailscale running on both.
       --model <id>     pi model pattern (e.g. anthropic/claude-...)
       --pi-bin <path>  Path to the pi binary (default: "pi")
+      --queue-affordance <question|notification>
+                       How a queued (pending) message is surfaced: a tappable
+                       Keep/Cancel question (default) or a notification. Use
+                       notification if the app won't render questions mid-turn.
   -h, --help           Show this help
 
 Open the Even app and scan the QR, or paste the URL + token.
@@ -106,6 +117,7 @@ async function main(): Promise<void> {
     model: args.model,
     bin: args.bin,
     allCwds: args.allCwds,
+    queueAffordance: args.queueAffordance,
   });
 
   const ip = lanAddress() ?? "localhost";

@@ -17,7 +17,8 @@ import type { ExtensionUiRequest } from "../rpc/types.js";
 interface FakeClient {
   responses: Array<Record<string, unknown>>;
   respondUi(r: Record<string, unknown>): void;
-  fire(): void;
+  fire(cmd?: Record<string, unknown>): void;
+  send(cmd: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 function makeSession(): { session: PiSession; msgs: EvenMessage[]; client: FakeClient } {
@@ -29,6 +30,14 @@ function makeSession(): { session: PiSession; msgs: EvenMessage[]; client: FakeC
       this.responses.push(r);
     },
     fire() {},
+    async send(cmd) {
+      return {
+        type: "response",
+        command: String(cmd.type),
+        success: true,
+        data: { steering: [], followUp: [] },
+      };
+    },
   };
   // Inject fake client + a known sessionId.
   (session as unknown as { client: FakeClient }).client = client;

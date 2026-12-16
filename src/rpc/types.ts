@@ -19,6 +19,16 @@ export interface AbortCommand {
   type: "abort";
 }
 
+/**
+ * Remove queued steering/follow-up messages; response data carries their text.
+ * pi docs: "abort continues queued messages when they remain in the session" —
+ * so a real cancel sends clear_queue BEFORE abort.
+ */
+export interface ClearQueueCommand {
+  id?: string;
+  type: "clear_queue";
+}
+
 export interface GetStateCommand {
   id?: string;
   type: "get_state";
@@ -47,6 +57,7 @@ export interface GetAvailableModelsCommand {
 export type RpcCommand =
   | PromptCommand
   | AbortCommand
+  | ClearQueueCommand
   | GetStateCommand
   | SetModelCommand
   | GetAvailableModelsCommand

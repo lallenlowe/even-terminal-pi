@@ -31,6 +31,12 @@ export interface PiProviderConfig {
    * pi in that session's own directory. Default false (scope to `cwd`).
    */
   allCwds?: boolean;
+  /**
+   * How a queued steer is surfaced on the glasses: a tappable Keep/Cancel
+   * question (default) or a notification telling the user to say "cancel".
+   * Fallback if the Even app won't render questions mid-stream.
+   */
+  queueAffordance?: "question" | "notification";
 }
 
 /**
@@ -65,6 +71,7 @@ export function createPiProvider(emit: Emit, config: PiProviderConfig = {}): Eve
         cwd: cwd ?? resumeCwd ?? config.cwd,
         model: config.model,
         resume: sessionId,
+        queueAffordance: config.queueAffordance,
       });
       await session.start();
       track(session);

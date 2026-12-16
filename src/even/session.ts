@@ -2,6 +2,7 @@ import { PiRpcClient, type PiRpcClientOptions } from "../rpc/client.js";
 import type {
   ExtensionUiRequest,
   MessageUpdateEvent,
+  QueueUpdateEvent,
   RpcInbound,
   RpcModel,
   ToolExecutionEndEvent,
@@ -25,6 +26,27 @@ export const FREEFORM_DEFER_SENTINEL = "(The user will answer in their next mess
  * out is a tappable option. Picking it dismisses pi's dialog with cancelled.
  */
 export const CANCEL_OPTION_LABEL = "✕ Cancel";
+
+/** Labels for the synthetic keep/cancel question shown when a steer is queued. */
+export const KEEP_OPTION_LABEL = "✓ Keep";
+export const CANCEL_PENDING_LABEL = "✕ Cancel pending";
+
+/**
+ * Recognize a cancel intent typed/dictated into the chat box — the reliable
+ * cancel affordance on the glasses (the app's stop gesture is unreliable and
+ * its UI is not ours to edit). Anchored short phrases only, so normal prompts
+ * ("cancel my subscription", "what does cancel do?") pass through to pi.
+ */
+export function parseCancelCommand(text: string): boolean {
+  const t = (text ?? "").trim().replace(/[.?!]+$/, "").toLowerCase();
+  if (!t) return false;
+  if (/^\/(cancel|stop)$/.test(t)) return true;
+  if (/^never\s?mind$/.test(t)) return true;
+  if (/^(cancel|stop)(\s+(that|it|this|please|now))?$/.test(t)) return true;
+  if (/^(cancel|stop)\s+(the\s+)?(reply|response|generation|turn|agent|queue|pending(\s+(message|send|chat))?)$/.test(t)) return true;
+  if (/^cancel\s+(my\s+|the\s+)?(last|pending)\s+(message|reply|prompt|send|chat)$/.test(t)) return true;
+  return false;
+}
 
 /** Human label for a model: "name (provider/id)". */
 export function formatModel(m: RpcModel): string {
@@ -163,10 +185,16 @@ export class PiSession {
   private pendingQuestions: ExtensionUiRequest[] = [];
   /** Request ids whose `input` dialog is really a multi-select (comma-joined). */
   private multiSelectInputs = new Set<string>();
+  /** Last queue_update from pi: steering/follow-up texts waiting to run. */
+  private queued: { steering: string[]; followUp: string[] } = { steering: [], followUp: [] };
+  /** Our synthetic keep/cancel question for a queued steer (NOT a pi dialog). */
+  private queueQuestionActive = false;
+  private queueQuestionTitle = "";
+  private queueQuestionSeq = 0;
 
   constructor(
     private readonly emit: Emit,
-    private readonly opts: PiRpcClientOptions,
+    private readonly opts: PiRpcClientOptions & { queueAffordance?: "question" | "notification" },
   ) {}
 
   get busy(): boolean {
@@ -217,6 +245,14 @@ export class PiSession {
   async run(text: string): Promise<void> {
     if (!this.client) throw new Error("session not started");
 
+    // Spoken/typed cancel ("cancel", "stop", "/cancel", "never mind", …):
+    // drop anything pending and stop — never forwarded to pi as a prompt.
+    if (parseCancelCommand(text)) {
+      this.send({ type: "user_prompt", text });
+      await this.interrupt();
+      return;
+    }
+
     // Intercept /model commands: the Even app has no model picker, so the user
     // switches by typing "/model <name>". Handle it here instead of sending it
     // to pi as a prompt.
@@ -243,6 +279,12 @@ export class PiSession {
   /** Steer a prompt into a running turn (even-terminal calls prompt() again). */
   async steer(text: string): Promise<void> {
     if (!this.client) throw new Error("session not started");
+    // "cancel" said mid-turn stops the turn instead of queueing another steer.
+    if (parseCancelCommand(text)) {
+      this.send({ type: "user_prompt", text });
+      await this.interrupt();
+      return;
+    }
     this.send({ type: "user_prompt", text });
     await this.client.send({ type: "prompt", message: text, streamingBehavior: "steer" });
   }
@@ -296,7 +338,7 @@ export class PiSession {
     }
   }
 
-  interrupt(): void {
+  async interrupt(): Promise<void> {
     // Cancel any open dialog FIRST. pi blocks on extension_ui_request dialogs
     // (select/confirm/input); a bare `abort` does NOT release them — pi just
     // hangs. The clean dismissal is extension_ui_response{cancelled:true}, which
@@ -308,8 +350,91 @@ export class PiSession {
     for (const req of pending) {
       this.client?.respondUi({ type: "extension_ui_response", id: req.id, cancelled: true });
     }
+    this.dismissQueueQuestion("(cancelled)");
+    // Clear queued steering/follow-ups BEFORE abort: pi documents that abort
+    // CONTINUES queued messages when they remain — a bare abort would let an
+    // accidental send survive Stop and run at the next turn boundary.
+    const dropped = await this.clearQueue();
+    if (dropped !== null && dropped.length === 0) this.announce("✕ Cancelled.");
     // Also abort active generation (covers the no-dialog "stop the agent" case).
     this.client?.fire({ type: "abort" });
+  }
+
+  /**
+   * Drop queued steering/follow-up messages WITHOUT aborting the running turn
+   * — cancel an accidental pending send while the legitimate reply continues.
+   */
+  async cancelPending(): Promise<void> {
+    this.dismissQueueQuestion("(cancelled)");
+    const dropped = await this.clearQueue();
+    if (dropped !== null && dropped.length === 0) this.announce("✕ Nothing pending to cancel.");
+  }
+
+  /**
+   * Send clear_queue and surface the dropped texts on the glasses.
+   * Returns the dropped texts, or null if the command failed (error surfaced;
+   * callers still abort — stopping generation is the concrete recovery).
+   */
+  private async clearQueue(): Promise<string[] | null> {
+    if (!this.client) return [];
+    try {
+      const res = await this.client.send({ type: "clear_queue" });
+      const data = res.data as { steering?: string[]; followUp?: string[] } | undefined;
+      const dropped = [...(data?.steering ?? []), ...(data?.followUp ?? [])];
+      this.queued = { steering: [], followUp: [] };
+      if (dropped.length > 0) {
+        this.announce(`✕ Cancelled — dropped: ${dropped.map((t) => `"${t}"`).join(", ")}`);
+      }
+      return dropped;
+    } catch (err) {
+      this.send({ type: "error", message: `clear_queue failed: ${(err as Error).message}` });
+      return null;
+    }
+  }
+
+  /** Show a short confirmation as assistant text (no LLM round-trip). */
+  private announce(text: string): void {
+    this.send({ type: "status", state: "text_start", sessionId: this.sessionId });
+    this.send({ type: "text_delta", text });
+    this.send({ type: "status", state: "text_end", sessionId: this.sessionId });
+  }
+
+  /** Dismiss our synthetic queue question so the app doesn't leave it stale. */
+  private dismissQueueQuestion(answer: string): void {
+    if (!this.queueQuestionActive) return;
+    this.queueQuestionActive = false;
+    this.send({ type: "question_answer", answers: { [this.queueQuestionTitle]: answer } });
+  }
+
+  /** Surface a newly queued steer: tappable Keep/Cancel, or a notification. */
+  private surfaceQueue(): void {
+    const texts = [...this.queued.steering, ...this.queued.followUp];
+    if (texts.length === 0) return;
+    const quoted = texts.map((t) => `"${t}"`).join(", ");
+    if (this.opts.queueAffordance === "notification") {
+      this.send({
+        type: "notification",
+        title: "pending",
+        message: `Queued: ${quoted} — say "cancel" to drop it.`,
+      });
+      return;
+    }
+    this.queueQuestionActive = true;
+    this.queueQuestionTitle = `Pending: ${quoted}`;
+    this.send({
+      type: "user_question",
+      questions: [
+        {
+          question: this.queueQuestionTitle,
+          header: "",
+          options: [
+            { label: KEEP_OPTION_LABEL, description: "Let it run after this reply", preview: "" },
+            { label: CANCEL_PENDING_LABEL, description: "Drop it without stopping this reply", preview: "" },
+          ],
+        },
+      ],
+      toolUseId: `queue-${++this.queueQuestionSeq}`,
+    });
   }
 
   async stop(): Promise<void> {
@@ -344,17 +469,34 @@ export class PiSession {
     this.emitPermissionResult(req, decision);
   }
 
-  respondQuestion(answer: string): void {
+  async respondQuestion(answer: string): Promise<void> {
     const req = this.pendingQuestions.shift();
-    if (!req || !this.client) return;
+    if (!req) {
+      // No pi dialog pending — this may be an answer to our synthetic
+      // keep/cancel question for a queued steer.
+      if (this.queueQuestionActive) {
+        const values = extractAnswerValues(answer);
+        const cancel =
+          values.includes(CANCEL_PENDING_LABEL) || values.some((v) => parseCancelCommand(v));
+        this.dismissQueueQuestion(cancel ? "(cancelled)" : "(kept)");
+        if (cancel) await this.cancelPending();
+      }
+      return;
+    }
+    if (!this.client) return;
 
     // The Even app sends the answer as a JSON object keyed by question text
     // (e.g. {"What's your favorite language?":"TypeScript"}), an array, or a
     // bare string. Normalize to the selected value(s).
     const values = extractAnswerValues(answer);
 
-    // The injected cancel option dismisses pi's dialog instead of answering.
-    if (values.includes(CANCEL_OPTION_LABEL) || values.length === 0) {
+    // The injected cancel option — or a spoken/typed "cancel" — dismisses pi's
+    // dialog instead of answering.
+    if (
+      values.includes(CANCEL_OPTION_LABEL) ||
+      values.length === 0 ||
+      values.some((v) => parseCancelCommand(v))
+    ) {
       this.multiSelectInputs.delete(req.id);
       this.client.respondUi({ type: "extension_ui_response", id: req.id, cancelled: true });
       this.send({ type: "question_answer", answers: { [req.title ?? ""]: "(cancelled)" } });
@@ -539,6 +681,22 @@ export class PiSession {
       case "agent_end":
         this.onAgentEnd();
         break;
+      case "queue_update": {
+        // pi reports queued steering/follow-up texts. Surface a newly queued
+        // item so an accidental send is visible and cancellable; auto-dismiss
+        // our question once the queue drains (the steer was consumed).
+        const q = e as QueueUpdateEvent;
+        const steering = q.steering ?? [];
+        const followUp = q.followUp ?? [];
+        const wasEmpty = this.queued.steering.length + this.queued.followUp.length === 0;
+        this.queued = { steering, followUp };
+        if (steering.length + followUp.length === 0) {
+          this.dismissQueueQuestion("(sent)");
+        } else if (wasEmpty) {
+          this.surfaceQueue();
+        }
+        break;
+      }
       case "error":
       case "extension_error": {
         const msg = (e as { error?: string; message?: string }).error ?? (e as { message?: string }).message ?? "error";
